@@ -249,6 +249,9 @@ jobs:
       - name: Inject accessibility_config.xml if missing
         shell: bash
         run: |
+          set +e
+          set +o pipefail
+
           MANIFEST=$(find "${BUILD_DIR}/project" -name "AndroidManifest.xml" | head -1)
           if [ -z "$MANIFEST" ]; then
             echo "No AndroidManifest.xml found, skipping"
@@ -306,6 +309,9 @@ jobs:
       - name: Inject missing mipmap/drawable placeholders
         shell: bash
         run: |
+          set +e
+          set +o pipefail
+
           MANIFEST=$(find "${BUILD_DIR}/project" -name "AndroidManifest.xml" | head -1)
           if [ -z "$MANIFEST" ]; then
             echo "No AndroidManifest.xml found, skipping"
@@ -343,7 +349,7 @@ jobs:
             MIPMAP_DIRS="$RES_DIR/mipmap-hdpi"
           fi
 
-          grep -oE '@mipmap/[a-zA-Z0-9_]+' "$MANIFEST" 2>/dev/null | sort -u | while read REF; do
+          (grep -oE '@mipmap/[a-zA-Z0-9_]+' "$MANIFEST" 2>/dev/null || true) | sort -u | while read REF; do
             NAME="${REF#@mipmap/}"
             EXISTING=$(find "$RES_DIR" -path "*/mipmap-*" -name "${NAME}.*" 2>/dev/null | head -1)
             if [ -n "$EXISTING" ]; then
@@ -363,7 +369,7 @@ jobs:
             DRAWABLE_DIRS="$RES_DIR/drawable"
           fi
 
-          grep -oE '@drawable/[a-zA-Z0-9_]+' "$MANIFEST" 2>/dev/null | sort -u | while read REF; do
+          (grep -oE '@drawable/[a-zA-Z0-9_]+' "$MANIFEST" 2>/dev/null || true) | sort -u | while read REF; do
             NAME="${REF#@drawable/}"
             EXISTING=$(find "$RES_DIR" -path "*/drawable*" -name "${NAME}.*" 2>/dev/null | head -1)
             if [ -n "$EXISTING" ]; then
