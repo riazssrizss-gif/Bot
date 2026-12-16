@@ -618,7 +618,12 @@ jobs:
           echo "Using: $GRADLE"
 
           build() {
-            $GRADLE "assemble$1" --no-daemon --stacktrace --console=plain 2>&1 | tee -a "$BUILD_DIR/build.log"
+            # in-process: error Kotlin (e: file:///...) langsung tercetak di output Gradle,
+            # bukan hilang di log Kotlin daemon
+            $GRADLE "assemble$1" --no-daemon --stacktrace --console=plain \
+              -Pkotlin.compiler.execution.strategy=in-process \
+              -Pkotlin.incremental=false \
+              2>&1 | tee -a "$BUILD_DIR/build.log"
           }
 
           if [ "$BUILD_TYPE" = "debug" ]; then
@@ -725,6 +730,22 @@ jobs:
           retention-days: 7
 
       # ── Diagnosa ───────────────────────────────────────────────────────────
+      - name: Dump Kotlin daemon logs (on failure)
+        if: failure()
+        run: |
+          set +e
+          for L in /tmp/kotlin-daemon.*.log "$HOME"/.kotlin/daemon/*.log "$GRADLE_ROOT"/.kotlin/errors/*.log; do
+            [ -f "$L" ] || continue
+            echo "===== $L ====="
+            grep -E "^e: |error:|Unresolved|Exception|Cannot|Type mismatch" "$L" | sed -n 1,80p
+            { echo; echo "===== $L ====="; cat "$L"; } >> "$BUILD_DIR/build.log"
+          done
+          # Versi Kotlin plugin yang dipakai project (sering jadi biang kerok)
+          echo "===== Kotlin plugin versions ====="
+          grep -rhoE "(kotlin(-gradle-plugin|_version|Version)?|org\.jetbrains\.kotlin[a-z.]*)[\"' =:]+[\"']?[0-9]+\.[0-9]+\.[0-9]+" \
+            --include=build.gradle --include=build.gradle.kts --include=libs.versions.toml --include=settings.gradle* \
+            "$GRADLE_ROOT" 2>/dev/null | sort -u | sed -n 1,20p
+
       - name: Ringkasan error (Kotlin/Gradle/Flutter)
         if: always()
         run: |
