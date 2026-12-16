@@ -179,6 +179,12 @@ jobs:
               echo "Patched: $GRADLE"
             done
 
+      - name: Setup Gradle (for native)
+        if: env.PROJECT_TYPE == 'native'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+
       # ── Inject missing accessibility_config.xml ────────────────────────────
       - name: Inject accessibility_config.xml if missing
         run: |
@@ -215,7 +221,6 @@ jobs:
             echo "Created $XML_FILE"
           fi
 
-          # Ensure string accessibility_desc exists
           if ! grep -rq 'name="accessibility_desc"' "${MAIN_DIR}/res/values"* 2>/dev/null; then
             DEFAULT_STRINGS="${MAIN_DIR}/res/values/strings.xml"
             if [ -f "$DEFAULT_STRINGS" ]; then
@@ -280,11 +285,22 @@ jobs:
         if: env.PROJECT_TYPE == 'native'
         working-directory: ${{ env.BUILD_DIR }}/project
         run: |
-          chmod +x gradlew
-          if [ "${{ github.event.inputs.build_type }}" = "debug" ]; then
-            ./gradlew assembleDebug --no-daemon --stacktrace
+          chmod +x gradlew || true
+
+          if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "gradle-wrapper.jar ada, pakai ./gradlew"
+            if [ "${{ github.event.inputs.build_type }}" = "debug" ]; then
+              ./gradlew assembleDebug --no-daemon --stacktrace
+            else
+              ./gradlew assembleRelease --no-daemon --stacktrace
+            fi
           else
-            ./gradlew assembleRelease --no-daemon --stacktrace
+            echo "gradle-wrapper.jar nggak ada, fallback ke system gradle"
+            if [ "${{ github.event.inputs.build_type }}" = "debug" ]; then
+              gradle assembleDebug --no-daemon --stacktrace
+            else
+              gradle assembleRelease --no-daemon --stacktrace
+            fi
           fi
 
       # ── Collect & upload ───────────────────────────────────────────────────
