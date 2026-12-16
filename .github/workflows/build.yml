@@ -1,19 +1,16 @@
-
+# .github/workflows/build.yml
 name: Flutter & Native Build APK
 
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
     inputs:
       zip_url:
-        description: 'URL download ZIP project (kosongkan untuk build repo ini)'
-        required: false
+        description: 'URL download ZIP project'
+        required: true
         type: string
       tag:
         description: 'Tag release'
-        required: false
-        default: 'latest'
+        required: true
         type: string
       build_type:
         description: 'debug atau release'
@@ -28,41 +25,24 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: write
 
     steps:
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
+          distribution: 'temurin'
           java-version: '17'
 
       - name: Set build dir
         run: |
           BUILD_DIR="${GITHUB_WORKSPACE}/build_${{ github.run_id }}"
-          echo "BUILD_DIR=${BUILD_DIR}" >> "$GITHUB_ENV"
+          echo "BUILD_DIR=${BUILD_DIR}" >> $GITHUB_ENV
           mkdir -p "${BUILD_DIR}"
 
-      - name: Checkout repo
-        if: github.event_name == 'push' || github.event.inputs.zip_url == ''
-        uses: actions/checkout@v4
-
-      - name: Copy repo ke build dir
-        if: github.event_name == 'push' || github.event.inputs.zip_url == ''
-        run: |
-          mkdir -p "${BUILD_DIR}/project"
-          cp -r "${GITHUB_WORKSPACE}/." "${BUILD_DIR}/project/"
-          echo "BUILD_SOURCE=repo" >> "$GITHUB_ENV"
-
       - name: Download project ZIP
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.zip_url != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p "${BUILD_DIR}/project"
-
           curl -fsSL \
             -H "Authorization: token ${GH_TOKEN}" \
             -H "Accept: application/octet-stream" \
@@ -70,29 +50,34 @@ jobs:
             "${{ github.event.inputs.zip_url }}"
 
           unzip -q "${BUILD_DIR}/project.zip" -d "${BUILD_DIR}/project"
-          echo "BUILD_SOURCE=zip" >> "$GITHUB_ENV"
 
       - name: Detect project type & normalize root
         run: |
-          set -Eeuo pipefail
           PROJECT="${BUILD_DIR}/project"
 
-          echo "=== Isi project ==="
-          find "$PROJECT" -type f | sort | head -300
+          PUBSPEC=$(find "$PROJECT" -name "pubspec.yaml" | head -1)
 
-          if [ -f "$PROJECT/generate_icons.py" ]; then
-            echo "PROJECT_TYPE=syncxxx" >> "$GITHUB_ENV"
-            echo "Detected: SyncXxX"
+          if [ -n "$PUBSPEC" ]; then
+            echo "PROJECT_TYPE=flutter" >> $GITHUB_ENV
+            echo "✅ Detected: Flutter"
+
+            ROOT=$(dirname "$PUBSPEC")
+            if [ "$ROOT" != "$PROJECT" ]; then
+              shopt -s dotglob
+              mv "$ROOT"/* "$PROJECT/" 2>/dev/null || true
+              shopt -u dotglob
+            fi
 
           else
-            PUBSPEC=$(find "$PROJECT" -name "pubspec.yaml" -print -quit 2>/dev/null || true)
+            SETTINGS=$(find "$PROJECT" \
+              \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+              | head -1)
 
-            if [ -n "$PUBSPEC" ]; then
-              echo "PROJECT_TYPE=flutter" >> "$GITHUB_ENV"
-              echo "Detected: Flutter"
+            if [ -n "$SETTINGS" ]; then
+              echo "PROJECT_TYPE=native" >> $GITHUB_ENV
+              echo "✅ Detected: Native Android"
 
-              ROOT=$(dirname "$PUBSPEC")
-
+              ROOT=$(dirname "$SETTINGS")
               if [ "$ROOT" != "$PROJECT" ]; then
                 shopt -s dotglob
                 mv "$ROOT"/* "$PROJECT/" 2>/dev/null || true
@@ -100,63 +85,34 @@ jobs:
               fi
 
             else
-              SETTINGS=$(find "$PROJECT" \
-                \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
-                -print -quit 2>/dev/null || true)
+              PKG=$(find "$PROJECT" -name "package.json" -not -path "*/node_modules/*" | head -1)
 
-              if [ -n "$SETTINGS" ]; then
-                echo "PROJECT_TYPE=native" >> "$GITHUB_ENV"
-                echo "Detected: Native Android"
+              if [ -n "$PKG" ]; then
+                echo "PROJECT_TYPE=node" >> $GITHUB_ENV
+                echo "✅ Detected: Node.js"
 
-                ROOT=$(dirname "$SETTINGS")
-
+                ROOT=$(dirname "$PKG")
                 if [ "$ROOT" != "$PROJECT" ]; then
                   shopt -s dotglob
                   mv "$ROOT"/* "$PROJECT/" 2>/dev/null || true
                   shopt -u dotglob
                 fi
+
               else
-                echo "PROJECT_TYPE=native" >> "$GITHUB_ENV"
-                echo "Fallback: Native Android"
+                echo "❌ ERROR: Tidak ditemukan pubspec.yaml, settings.gradle, maupun package.json"
+                find "$PROJECT" -type f | head -40
+                exit 1
               fi
             fi
           fi
 
-      # SYNCXXX
-
-      - name: Setup Python
-        if: env.PROJECT_TYPE == 'syncxxx'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install Pillow
-        if: env.PROJECT_TYPE == 'syncxxx'
-        working-directory: ${{ env.BUILD_DIR }}/project
-        run: pip install Pillow
-
-      - name: Generate App Icons
-        if: env.PROJECT_TYPE == 'syncxxx'
-        working-directory: ${{ env.BUILD_DIR }}/project
-        run: python3 generate_icons.py
-
-      - name: Setup Gradle Wrapper (SyncXxX)
-        if: env.PROJECT_TYPE == 'syncxxx'
-        working-directory: ${{ env.BUILD_DIR }}/project
-        run: |
-          curl -fsSL -o android/gradle/wrapper/gradle-wrapper.jar \
-            "https://github.com/gradle/gradle/raw/v8.4.0/gradle/wrapper/gradle-wrapper.jar"
-
-          chmod +x android/gradlew
-
-      # FLUTTER
-
+      # ── Flutter setup ──────────────────────────────────────────────────────
       - name: Setup Flutter
         if: env.PROJECT_TYPE == 'flutter'
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.32.8'
-          channel: stable
+          channel: 'stable'
 
       - name: Get Flutter dependencies
         if: env.PROJECT_TYPE == 'flutter'
@@ -171,10 +127,11 @@ jobs:
           find ~/.pub-cache -name "build.gradle" \
             | xargs grep -l "flutter\.\(compileSdkVersion\|targetSdkVersion\|minSdkVersion\)" 2>/dev/null \
             | while read FILE; do
-                sed -i 's/flutter\.compileSdkVersion/34/g' "$FILE"
-                sed -i 's/flutter\.targetSdkVersion/34/g' "$FILE"
-                sed -i 's/flutter\.minSdkVersion/21/g' "$FILE"
-              done
+              sed -i 's/flutter\.compileSdkVersion/34/g' "$FILE"
+              sed -i 's/flutter\.targetSdkVersion/34/g' "$FILE"
+              sed -i 's/flutter\.minSdkVersion/21/g' "$FILE"
+              echo "Patched: $FILE"
+            done
 
       - name: Fix project minSdk (Flutter)
         if: env.PROJECT_TYPE == 'flutter'
@@ -182,210 +139,191 @@ jobs:
         run: |
           for GRADLE in android/app/build.gradle android/app/build.gradle.kts; do
             [ -f "$GRADLE" ] || continue
-
-            sed -i 's/minSdkVersion[[:space:]]*flutter\.minSdkVersion/minSdkVersion 24/g' "$GRADLE"
-            sed -i 's/minSdkVersion[[:space:]]*[0-9]\+/minSdkVersion 24/g' "$GRADLE"
-            sed -i 's/minSdk[[:space:]]*=[[:space:]]*flutter\.minSdkVersion/minSdk = 24/g' "$GRADLE"
-            sed -i 's/minSdk[[:space:]]*=[[:space:]]*[0-9]\+/minSdk = 24/g' "$GRADLE"
-            sed -i 's/versionCode[[:space:]]*=[[:space:]]*flutter\.versionCode/versionCode = 1/g' "$GRADLE"
-            sed -i 's/versionName[[:space:]]*=[[:space:]]*flutter\.versionName/versionName = "1.0"/g' "$GRADLE"
-
+            sed -i 's/minSdkVersion\s*[0-9]*/minSdkVersion 24/g' "$GRADLE"
+            sed -i 's/minSdkVersion flutter\.minSdkVersion/minSdkVersion 24/g' "$GRADLE"
+            sed -i 's/minSdk\s*=\s*flutter\.minSdkVersion/minSdk = 24/g' "$GRADLE"
+            sed -i 's/minSdk\s*=\s*[0-9]*/minSdk = 24/g' "$GRADLE"
+            sed -i 's/versionCode = flutter\.versionCode.*/versionCode = 1/g' "$GRADLE"
+            sed -i 's/versionName = flutter\.versionName.*/versionName = "1.0"/g' "$GRADLE"
             echo "Patched: $GRADLE"
-            grep -n "minSdk" "$GRADLE" || true
           done
 
-      # NATIVE SETUP
-
+      # ── Native setup ───────────────────────────────────────────────────────
       - name: Setup NDK & CMake
-        if: env.PROJECT_TYPE == 'native' || env.PROJECT_TYPE == 'syncxxx'
+        if: env.PROJECT_TYPE == 'native'
         run: |
-          set -Eeuo pipefail
-
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-
           if [ ! -f "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "${ANDROID_HOME}" -name sdkmanager -type f | head -1)
+            SDKMANAGER=$(find "${ANDROID_HOME}" -name "sdkmanager" | head -1)
           fi
-
-          if [ -z "$SDKMANAGER" ] || [ ! -f "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager tidak ditemukan"
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" \
+          echo "Using sdkmanager: $SDKMANAGER"
+          echo "y" | "$SDKMANAGER" \
             "ndk;27.2.12479018" \
             "cmake;3.22.1" \
             "build-tools;34.0.0" \
-            "platforms;android-34" || true
-
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+            "platforms;android-34"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> $GITHUB_ENV
 
       - name: Patch Native build.gradle
-        if: env.PROJECT_TYPE == 'native' || env.PROJECT_TYPE == 'syncxxx'
+        if: env.PROJECT_TYPE == 'native'
+        working-directory: ${{ env.BUILD_DIR }}/project
         run: |
-          GRADLE_ROOT="${BUILD_DIR}/project"
-
-          if [ "${{ env.PROJECT_TYPE }}" = "syncxxx" ]; then
-            GRADLE_ROOT="${BUILD_DIR}/project/android"
-          fi
-
-          find "$GRADLE_ROOT" \
-            \( -name "build.gradle" -o -name "build.gradle.kts" \) \
-            -type f | while read G; do
-
-              sed -i 's/compileSdkVersion[[:space:]]*[0-9]\+/compileSdkVersion 34/g' "$G"
-              sed -i 's/compileSdk[[:space:]]*=[[:space:]]*[0-9]\+/compileSdk = 34/g' "$G"
-              sed -i 's/targetSdkVersion[[:space:]]*[0-9]\+/targetSdkVersion 34/g' "$G"
-              sed -i 's/targetSdk[[:space:]]*=[[:space:]]*[0-9]\+/targetSdk = 34/g' "$G"
-              sed -i 's/minSdkVersion[[:space:]]*[0-9]\+/minSdkVersion 24/g' "$G"
-              sed -i 's/minSdk[[:space:]]*=[[:space:]]*[0-9]\+/minSdk = 24/g' "$G"
-
-              echo "Patched: $G"
+          find . \( -name "build.gradle" -o -name "build.gradle.kts" \) \
+            | while read GRADLE; do
+              sed -i 's/compileSdkVersion\s*[0-9]*/compileSdkVersion 34/g' "$GRADLE"
+              sed -i 's/compileSdk\s*=\s*[0-9]*/compileSdk = 34/g' "$GRADLE"
+              sed -i 's/targetSdkVersion\s*[0-9]*/targetSdkVersion 34/g' "$GRADLE"
+              sed -i 's/targetSdk\s*=\s*[0-9]*/targetSdk = 34/g' "$GRADLE"
+              sed -i 's/minSdkVersion\s*[0-9]*/minSdkVersion 24/g' "$GRADLE"
+              sed -i 's/minSdk\s*=\s*[0-9]*/minSdk = 24/g' "$GRADLE"
+              echo "Patched: $GRADLE"
             done
 
-      # BUILD SYNCXXX
-
-      - name: Build SyncXxX APK
-        if: env.PROJECT_TYPE == 'syncxxx'
-        working-directory: ${{ env.BUILD_DIR }}/project/android
+      # ── Inject missing accessibility_config.xml ────────────────────────────
+      - name: Inject accessibility_config.xml if missing
         run: |
-          set -Eeuo pipefail
-
-          chmod +x gradlew
-          sed -i 's/\r$//' gradlew
-
-          if [ "${{ github.event.inputs.build_type }}" = "debug" ]; then
-            bash ./gradlew assembleDebug --no-daemon
-          else
-            bash ./gradlew assembleRelease --no-daemon
+          MANIFEST=$(find "${BUILD_DIR}/project" -name "AndroidManifest.xml" | head -1)
+          if [ -z "$MANIFEST" ]; then
+            echo "No AndroidManifest.xml found, skipping"
+            exit 0
+          fi
+          if ! grep -q "@xml/accessibility_config" "$MANIFEST"; then
+            echo "Manifest doesn't reference @xml/accessibility_config, skipping"
+            exit 0
           fi
 
-      # BUILD FLUTTER
+          MAIN_DIR=$(dirname "$MANIFEST")
+          XML_DIR="${MAIN_DIR}/res/xml"
+          XML_FILE="${XML_DIR}/accessibility_config.xml"
 
+          if [ -f "$XML_FILE" ]; then
+            echo "accessibility_config.xml already exists, keeping it"
+          else
+            mkdir -p "$XML_DIR"
+            cat > "$XML_FILE" << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRequestTouchExplorationMode"
+              android:canPerformGestures="true"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/accessibility_desc"
+              android:notificationTimeout="100"
+              android:settingsActivity=".MainActivity" />
+          EOF
+            echo "Created $XML_FILE"
+          fi
+
+          # Ensure string accessibility_desc exists
+          if ! grep -rq 'name="accessibility_desc"' "${MAIN_DIR}/res/values"* 2>/dev/null; then
+            DEFAULT_STRINGS="${MAIN_DIR}/res/values/strings.xml"
+            if [ -f "$DEFAULT_STRINGS" ]; then
+              sed -i 's|</resources>|    <string name="accessibility_desc">Sync XxX Memerlukan Akses Aksesibilitas Untuk Menambah Performa Pada Aplikasi</string>\n</resources>|' "$DEFAULT_STRINGS"
+              echo "Appended accessibility_desc to strings.xml"
+            else
+              mkdir -p "$(dirname "$DEFAULT_STRINGS")"
+              cat > "$DEFAULT_STRINGS" << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="accessibility_desc">Sync XxX Memerlukan Akses Aksesibilitas Untuk Menambah Performa Pada Aplikasi</string>
+          </resources>
+          EOF
+              echo "Created default strings.xml with accessibility_desc"
+            fi
+          else
+            echo "accessibility_desc already defined"
+          fi
+
+      # ── Node.js setup & build ──────────────────────────────────────────────
+      - name: Setup Node.js
+        if: env.PROJECT_TYPE == 'node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install & Build Node.js
+        if: env.PROJECT_TYPE == 'node'
+        working-directory: ${{ env.BUILD_DIR }}/project
+        run: |
+          npm install
+          if [ "$(node -e "const p=require('./package.json'); console.log(p.scripts && p.scripts.build ? 'yes' : 'no')")" = "yes" ]; then
+            npm run build
+          else
+            echo "ℹ️ Tidak ada script build, skip. Install sukses."
+          fi
+
+      - name: Package Node.js artifact
+        if: env.PROJECT_TYPE == 'node'
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          OUT="${BUILD_DIR}/output"
+          mkdir -p "$OUT"
+          cd "${BUILD_DIR}/project"
+          zip -r "$OUT/node-${TAG}.zip" . \
+            --exclude "*.git*" \
+            --exclude "node_modules/*"
+          echo "Packaged: node-${TAG}.zip"
+
+      # ── Build ──────────────────────────────────────────────────────────────
       - name: Build Flutter APK
         if: env.PROJECT_TYPE == 'flutter'
         working-directory: ${{ env.BUILD_DIR }}/project
         run: |
-          set -Eeuo pipefail
-
           if [ "${{ github.event.inputs.build_type }}" = "debug" ]; then
             flutter build apk --debug
           else
             flutter build apk --release
           fi
 
-      # BUILD NATIVE
-
       - name: Build Native APK
         if: env.PROJECT_TYPE == 'native'
+        working-directory: ${{ env.BUILD_DIR }}/project
         run: |
-          set -Eeuo pipefail
-
-          PROJECT="${BUILD_DIR}/project"
-          GRADLE_VERSION="8.4"
-          GRADLE_BIN="/opt/gradle-${GRADLE_VERSION}/bin/gradle"
-
-          echo "=== Native Build Started ==="
-          echo "Project: $PROJECT"
-
-          if [ ! -x "$GRADLE_BIN" ]; then
-            echo "Installing Gradle ${GRADLE_VERSION}..."
-
-            curl -fsSL -o /tmp/gradle.zip \
-              "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
-
-            unzip -q -o /tmp/gradle.zip -d /opt
-          fi
-
-          cd "$PROJECT"
-
-          echo "=== Project Files ==="
-          ls -la
-
-          if [ ! -f "settings.gradle" ] && [ ! -f "settings.gradle.kts" ]; then
-            echo "ERROR: settings.gradle tidak ditemukan."
-            echo "Project bukan konfigurasi Gradle Android yang lengkap."
-            exit 1
-          fi
-
-          if [ ! -f "gradlew" ] || [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
-            echo "Generating Gradle Wrapper..."
-
-            "$GRADLE_BIN" wrapper \
-              --gradle-version "$GRADLE_VERSION" \
-              --distribution-type bin
-          fi
-
-          # Fix permission dan line ending
           chmod +x gradlew
-          sed -i 's/\r$//' gradlew
-
-          echo "=== Gradle Wrapper Check ==="
-          ls -l gradlew
-          ls -la gradle/wrapper/
-          java -version
-
-          echo "=== Building APK ==="
-
           if [ "${{ github.event.inputs.build_type }}" = "debug" ]; then
-            bash ./gradlew assembleDebug --no-daemon --stacktrace
+            ./gradlew assembleDebug --no-daemon --stacktrace
           else
-            bash ./gradlew assembleRelease --no-daemon --stacktrace
+            ./gradlew assembleRelease --no-daemon --stacktrace
           fi
 
-          echo "=== Native Build Completed ==="
-
-      # COLLECT APK
-
+      # ── Collect & upload ───────────────────────────────────────────────────
       - name: Collect APKs
+        if: env.PROJECT_TYPE != 'node'
         run: |
-          set -Eeuo pipefail
-
           TAG="${{ github.event.inputs.tag }}"
-          [ -z "$TAG" ] && TAG="latest"
-
           OUT="${BUILD_DIR}/output"
           mkdir -p "$OUT"
-
           FOUND=0
 
-          if [ "${{ env.PROJECT_TYPE }}" = "syncxxx" ]; then
-            APK=$(find "${BUILD_DIR}/project/android/app/build/outputs/apk" \
-              -name "*.apk" -print -quit 2>/dev/null || true)
-
-            if [ -n "$APK" ]; then
-              cp "$APK" "$OUT/SyncXxX.apk"
-              echo "Collected: SyncXxX.apk"
-              FOUND=1
-            fi
-
-          else
-            while IFS= read -r APK; do
-              [ -f "$APK" ] || continue
-
-              BASENAME=$(basename "$APK" .apk)
-              cp "$APK" "$OUT/${BASENAME}-${TAG}.apk"
-
-              echo "Collected: ${BASENAME}-${TAG}.apk"
-              FOUND=1
-            done < <(find "${BUILD_DIR}/project" -name "*.apk" 2>/dev/null)
-          fi
+          while IFS= read -r APK; do
+            [ -f "$APK" ] || continue
+            BASENAME=$(basename "$APK" .apk)
+            cp "$APK" "$OUT/${BASENAME}-${TAG}.apk"
+            echo "Collected: ${BASENAME}-${TAG}.apk"
+            FOUND=1
+          done < <(find "${BUILD_DIR}/project" -name "*.apk" 2>/dev/null)
 
           if [ "$FOUND" -eq 0 ]; then
-            echo "ERROR: Tidak ada APK yang ditemukan."
-            find "${BUILD_DIR}/project" -type f | head -100
+            echo "❌ ERROR: Tidak ada APK ditemukan. Isi build dir:"
+            find "${BUILD_DIR}/project" -type f | head -50
             exit 1
           fi
 
-          echo "=== APK OUTPUT ==="
-          ls -lh "$OUT"
-
-      # UPLOAD APK
-
       - name: Upload APK artifact
+        if: env.PROJECT_TYPE != 'node'
         uses: actions/upload-artifact@v4
         with:
-          name: apk-${{ github.event.inputs.tag || 'latest' }}-${{ github.run_id }}
+          name: apk-${{ github.event.inputs.tag }}-${{ github.run_id }}
           path: ${{ env.BUILD_DIR }}/output/*.apk
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
+
+      - name: Upload Node.js artifact
+        if: env.PROJECT_TYPE == 'node'
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-${{ github.event.inputs.tag }}-${{ github.run_id }}
+          path: ${{ env.BUILD_DIR }}/output/node-${{ github.event.inputs.tag }}.zip
+          if-no-files-found: error
+          retention-days: 7
