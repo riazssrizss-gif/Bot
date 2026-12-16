@@ -151,18 +151,53 @@ jobs:
       # ── Native setup ───────────────────────────────────────────────────────
       - name: Setup NDK & CMake
         if: env.PROJECT_TYPE == 'native'
+        shell: bash
         run: |
-          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          set +e
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          echo "SDK_ROOT=$SDK_ROOT"
+          ls -la "$SDK_ROOT" 2>/dev/null | head -20
+
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -f "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "${ANDROID_HOME}" -name "sdkmanager" | head -1)
+            SDKMANAGER=$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -1)
           fi
-          echo "Using sdkmanager: $SDKMANAGER"
-          echo "y" | "$SDKMANAGER" \
+          echo "sdkmanager: $SDKMANAGER"
+          if [ -z "$SDKMANAGER" ] || [ ! -f "$SDKMANAGER" ]; then
+            echo "❌ sdkmanager tidak ditemukan di mana pun"
+            exit 1
+          fi
+
+          echo "--- Accept licenses ---"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1
+          echo "licenses exit: $?"
+
+          echo "--- Install packages ---"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
             "ndk;25.1.8937393" \
             "cmake;3.22.1" \
             "build-tools;33.0.2" \
-            "platforms;android-33"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/25.1.8937393" >> $GITHUB_ENV
+            "platforms;android-33" 2>&1 | tail -30
+          echo "install exit: ${PIPESTATUS[1]}"
+
+          echo "--- What's on disk ---"
+          ls "$SDK_ROOT/ndk" 2>/dev/null || echo "no ndk dir"
+          ls "$SDK_ROOT/build-tools" 2>/dev/null || echo "no build-tools dir"
+          ls "$SDK_ROOT/platforms" 2>/dev/null || echo "no platforms dir"
+
+          if [ -d "$SDK_ROOT/ndk/25.1.8937393" ]; then
+            echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/25.1.8937393" >> $GITHUB_ENV
+            echo "✅ NDK 25.1.8937393 ready"
+          else
+            ACTUAL_NDK=$(ls -d "$SDK_ROOT/ndk"/* 2>/dev/null | head -1)
+            if [ -n "$ACTUAL_NDK" ]; then
+              echo "ANDROID_NDK_HOME=$ACTUAL_NDK" >> $GITHUB_ENV
+              echo "⚠️ Pakai NDK yang ada: $ACTUAL_NDK"
+            else
+              echo "❌ NDK tidak terinstall"
+              exit 1
+            fi
+          fi
 
       - name: Patch Native build.gradle
         if: env.PROJECT_TYPE == 'native'
