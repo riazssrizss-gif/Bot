@@ -730,6 +730,42 @@ jobs:
           retention-days: 7
 
       # ── Diagnosa ───────────────────────────────────────────────────────────
+      - name: Re-run Kotlin compile with --debug (on failure)
+        if: failure() && (env.PROJECT_TYPE == 'native' || env.PROJECT_TYPE == 'flutter')
+        continue-on-error: true
+        working-directory: ${{ env.GRADLE_ROOT }}
+        run: |
+          set +e
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then GRADLE="./gradlew"; else GRADLE="gradle"; fi
+
+          # Pesan Kotlin (e: file:///...) di mode --debug ditandai [KOTLIN]
+          $GRADLE :app:compileDebugKotlin --no-daemon --debug --console=plain \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            > "$BUILD_DIR/kotlin-debug.log" 2>&1
+
+          echo "Ukuran debug log: $(wc -c < "$BUILD_DIR/kotlin-debug.log") bytes"
+
+          {
+            echo "### 🧨 Error Kotlin asli (dari --debug)"
+            echo '```'
+            grep -E "\[KOTLIN\].*(^|[[:space:]])e: |(^|[[:space:]])e: file://|\[KOTLIN\].*error|Unresolved reference|Type mismatch|Cannot access|incompatible version of Kotlin|Overload resolution ambiguity|None of the following" \
+              "$BUILD_DIR/kotlin-debug.log" | sed -E 's/^[0-9:.TZ-]+ \[[A-Z]+\] \[[^]]*\] //' | sort -u | sed -n 1,80p
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          echo "=== 40 baris terakhir sebelum FAILED ==="
+          grep -n "compileDebugKotlin FAILED\|What went wrong" "$BUILD_DIR/kotlin-debug.log" | sed -n 1,5p
+          grep -B40 "compileDebugKotlin FAILED" "$BUILD_DIR/kotlin-debug.log" | grep -vE "^\s+at |DEBUG|Skipping|Caching" | tail -40
+
+      - name: Upload Kotlin debug log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kotlin-debug-${{ env.SAFE_TAG }}-${{ github.run_id }}
+          path: ${{ env.BUILD_DIR }}/kotlin-debug.log
+          if-no-files-found: ignore
+          retention-days: 3
+
       - name: Dump Kotlin daemon logs (on failure)
         if: failure()
         run: |
@@ -779,3 +815,4 @@ jobs:
           path: ${{ env.BUILD_DIR }}/build.log
           if-no-files-found: ignore
           retention-days: 3
+ 
