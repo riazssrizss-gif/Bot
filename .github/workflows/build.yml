@@ -218,20 +218,17 @@ jobs:
         if: env.PROJECT_TYPE == 'native'
         working-directory: ${{ env.BUILD_DIR }}/project
         run: |
-          # Gradle wrapper ke 7.6.4
           WRAPPER=$(find . -path "*/gradle/wrapper/gradle-wrapper.properties" | head -1)
           if [ -n "$WRAPPER" ]; then
             sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-7.6.4-bin.zip|' "$WRAPPER"
             echo "Pinned Gradle wrapper: $WRAPPER"
           fi
 
-          # AGP classpath di semua file
           grep -rl "com.android.tools.build:gradle" . 2>/dev/null \
             | while read F; do
               sed -i 's|com\.android\.tools\.build:gradle:[0-9.]*|com.android.tools.build:gradle:7.4.2|g' "$F"
             done
 
-          # Plugin id version
           find . \( -name "build.gradle" -o -name "build.gradle.kts" \) \
             | while read GRADLE; do
               sed -i 's|id("com.android.application") version "[0-9.]*"|id("com.android.application") version "7.4.2"|g' "$GRADLE"
@@ -241,7 +238,6 @@ jobs:
               echo "Patched AGP: $GRADLE"
             done
 
-          # Version catalog
           TOML=$(find . -name "libs.versions.toml" | head -1)
           if [ -n "$TOML" ]; then
             sed -i 's|agp = "[0-9.]*"|agp = "7.4.2"|g' "$TOML"
@@ -249,7 +245,6 @@ jobs:
             echo "Patched AGP in catalog: $TOML"
           fi
 
-          # NDK version kalau ada di build.gradle
           find . \( -name "build.gradle" -o -name "build.gradle.kts" \) \
             | while read GRADLE; do
               sed -i 's|ndkVersion\s*"[0-9.]*"|ndkVersion "25.1.8937393"|g' "$GRADLE"
@@ -315,6 +310,82 @@ jobs:
           else
             echo "accessibility_desc already defined"
           fi
+
+      # ── Inject missing mipmap/drawable placeholders ────────────────────────
+      - name: Inject missing mipmap/drawable placeholders
+        shell: bash
+        run: |
+          MANIFEST=$(find "${BUILD_DIR}/project" -name "AndroidManifest.xml" | head -1)
+          if [ -z "$MANIFEST" ]; then
+            echo "No AndroidManifest.xml found, skipping"
+            exit 0
+          fi
+
+          MAIN_DIR=$(dirname "$MANIFEST")
+          RES_DIR="${MAIN_DIR}/res"
+          echo "RES_DIR=$RES_DIR"
+
+          # Find a PNG source icon to clone (ic_launcher PNG preferred)
+          SRC_PNG=""
+          for CANDIDATE in $(find "$RES_DIR" -path "*/mipmap-*" -name "ic_launcher.png" 2>/dev/null); do
+            SRC_PNG="$CANDIDATE"
+            break
+          done
+          if [ -z "$SRC_PNG" ]; then
+            for CANDIDATE in $(find "$RES_DIR" -path "*/mipmap-*" -name "*.png" 2>/dev/null); do
+              SRC_PNG="$CANDIDATE"
+              break
+            done
+          fi
+
+          TMP_PNG="/tmp/placeholder.png"
+          if [ -n "$SRC_PNG" ]; then
+            cp "$SRC_PNG" "$TMP_PNG"
+            echo "Placeholder source: $SRC_PNG"
+          else
+            echo "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" | base64 -d > "$TMP_PNG"
+            echo "Placeholder source: 1x1 transparent PNG (no existing png found)"
+          fi
+
+          # Collect existing mipmap-* dirs, or create mipmap-hdpi if none
+          MIPMAP_DIRS=$(find "$RES_DIR" -type d -name "mipmap-*" 2>/dev/null)
+          if [ -z "$MIPMAP_DIRS" ]; then
+            mkdir -p "$RES_DIR/mipmap-hdpi"
+            MIPMAP_DIRS="$RES_DIR/mipmap-hdpi"
+          fi
+
+          # Handle @mipmap/NAME references
+          grep -oE '@mipmap/[a-zA-Z0-9_]+' "$MANIFEST" 2>/dev/null | sort -u | while read REF; do
+            NAME="${REF#@mipmap/}"
+            EXISTING=$(find "$RES_DIR" -path "*/mipmap-*" -name "${NAME}.*" 2>/dev/null | head -1)
+            if [ -n "$EXISTING" ]; then
+              echo "✅ mipmap/${NAME} exists: $EXISTING"
+              continue
+            fi
+            echo "$MIPMAP_DIRS" | while read MDIR; do
+              [ -z "$MDIR" ] && continue
+              cp "$TMP_PNG" "${MDIR}/${NAME}.png"
+              echo "🖼  Created: ${MDIR}/${NAME}.png"
+            done
+          done
+
+          # Handle @drawable/NAME references
+          DRAWABLE_DIRS=$(find "$RES_DIR" -type d -name "drawable*" 2>/dev/null | head -1)
+          if [ -z "$DRAWABLE_DIRS" ]; then
+            mkdir -p "$RES_DIR/drawable"
+            DRAWABLE_DIRS="$RES_DIR/drawable"
+          fi
+
+          grep -oE '@drawable/[a-zA-Z0-9_]+' "$MANIFEST" 2>/dev/null | sort -u | while read REF; do
+            NAME="${REF#@drawable/}"
+            EXISTING=$(find "$RES_DIR" -path "*/drawable*" -name "${NAME}.*" 2>/dev/null | head -1)
+            if [ -n "$EXISTING" ]; then
+              echo "✅ drawable/${NAME} exists: $EXISTING"
+              continue
+            fi
+            cp "$TMP_PNG" "${DRAWABLE_DIRS}/${NAME}.png"
+            echo "🖼  Created: ${DRAWABLE_DIRS}/${NAME}.png"
+          done
 
       # ── Node.js setup & build ──────────────────────────────────────────────
       - name: Setup Node.js
