@@ -31,7 +31,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '11'
+          java-version: '17'
 
       - name: Set build dir
         run: |
@@ -156,34 +156,23 @@ jobs:
           set +e
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
           echo "SDK_ROOT=$SDK_ROOT"
-          ls -la "$SDK_ROOT" 2>/dev/null | head -20
 
           SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -f "$SDKMANAGER" ]; then
             SDKMANAGER=$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -1)
           fi
-          echo "sdkmanager: $SDKMANAGER"
           if [ -z "$SDKMANAGER" ] || [ ! -f "$SDKMANAGER" ]; then
-            echo "❌ sdkmanager tidak ditemukan di mana pun"
+            echo "❌ sdkmanager tidak ditemukan"
             exit 1
           fi
 
-          echo "--- Accept licenses ---"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1
-          echo "licenses exit: $?"
 
-          echo "--- Install packages ---"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
             "ndk;25.1.8937393" \
             "cmake;3.22.1" \
-            "build-tools;33.0.2" \
-            "platforms;android-33" 2>&1 | tail -30
-          echo "install exit: ${PIPESTATUS[1]}"
-
-          echo "--- What's on disk ---"
-          ls "$SDK_ROOT/ndk" 2>/dev/null || echo "no ndk dir"
-          ls "$SDK_ROOT/build-tools" 2>/dev/null || echo "no build-tools dir"
-          ls "$SDK_ROOT/platforms" 2>/dev/null || echo "no platforms dir"
+            "build-tools;34.0.0" \
+            "platforms;android-34" 2>&1 | tail -30
 
           if [ -d "$SDK_ROOT/ndk/25.1.8937393" ]; then
             echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/25.1.8937393" >> $GITHUB_ENV
@@ -205,43 +194,43 @@ jobs:
         run: |
           find . \( -name "build.gradle" -o -name "build.gradle.kts" \) \
             | while read GRADLE; do
-              sed -i 's/compileSdkVersion\s*[0-9]*/compileSdkVersion 33/g' "$GRADLE"
-              sed -i 's/compileSdk\s*=\s*[0-9]*/compileSdk = 33/g' "$GRADLE"
-              sed -i 's/targetSdkVersion\s*[0-9]*/targetSdkVersion 33/g' "$GRADLE"
-              sed -i 's/targetSdk\s*=\s*[0-9]*/targetSdk = 33/g' "$GRADLE"
+              sed -i 's/compileSdkVersion\s*[0-9]*/compileSdkVersion 34/g' "$GRADLE"
+              sed -i 's/compileSdk\s*=\s*[0-9]*/compileSdk = 34/g' "$GRADLE"
+              sed -i 's/targetSdkVersion\s*[0-9]*/targetSdkVersion 34/g' "$GRADLE"
+              sed -i 's/targetSdk\s*=\s*[0-9]*/targetSdk = 34/g' "$GRADLE"
               sed -i 's/minSdkVersion\s*[0-9]*/minSdkVersion 24/g' "$GRADLE"
               sed -i 's/minSdk\s*=\s*[0-9]*/minSdk = 24/g' "$GRADLE"
               echo "Patched SDK: $GRADLE"
             done
 
-      - name: Pin Gradle 7.6.4 & AGP 7.4.2
+      - name: Pin AGP 8.2.2 & Gradle 8.11
         if: env.PROJECT_TYPE == 'native'
         working-directory: ${{ env.BUILD_DIR }}/project
         run: |
           WRAPPER=$(find . -path "*/gradle/wrapper/gradle-wrapper.properties" | head -1)
           if [ -n "$WRAPPER" ]; then
-            sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-7.6.4-bin.zip|' "$WRAPPER"
+            sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.11-bin.zip|' "$WRAPPER"
             echo "Pinned Gradle wrapper: $WRAPPER"
           fi
 
           grep -rl "com.android.tools.build:gradle" . 2>/dev/null \
             | while read F; do
-              sed -i 's|com\.android\.tools\.build:gradle:[0-9.]*|com.android.tools.build:gradle:7.4.2|g' "$F"
+              sed -i 's|com\.android\.tools\.build:gradle:[0-9.]*|com.android.tools.build:gradle:8.2.2|g' "$F"
             done
 
           find . \( -name "build.gradle" -o -name "build.gradle.kts" \) \
             | while read GRADLE; do
-              sed -i 's|id("com.android.application") version "[0-9.]*"|id("com.android.application") version "7.4.2"|g' "$GRADLE"
-              sed -i "s|id 'com.android.application' version '[0-9.]*'|id 'com.android.application' version '7.4.2'|g" "$GRADLE"
-              sed -i 's|id("com.android.library") version "[0-9.]*"|id("com.android.library") version "7.4.2"|g' "$GRADLE"
-              sed -i "s|id 'com.android.library' version '[0-9.]*'|id 'com.android.library' version '7.4.2'|g" "$GRADLE"
+              sed -i 's|id("com.android.application") version "[0-9.]*"|id("com.android.application") version "8.2.2"|g' "$GRADLE"
+              sed -i "s|id 'com.android.application' version '[0-9.]*'|id 'com.android.application' version '8.2.2'|g" "$GRADLE"
+              sed -i 's|id("com.android.library") version "[0-9.]*"|id("com.android.library") version "8.2.2"|g' "$GRADLE"
+              sed -i "s|id 'com.android.library' version '[0-9.]*'|id 'com.android.library' version '8.2.2'|g" "$GRADLE"
               echo "Patched AGP: $GRADLE"
             done
 
           TOML=$(find . -name "libs.versions.toml" | head -1)
           if [ -n "$TOML" ]; then
-            sed -i 's|agp = "[0-9.]*"|agp = "7.4.2"|g' "$TOML"
-            sed -i 's|androidGradlePlugin = "[0-9.]*"|androidGradlePlugin = "7.4.2"|g' "$TOML"
+            sed -i 's|agp = "[0-9.]*"|agp = "8.2.2"|g' "$TOML"
+            sed -i 's|androidGradlePlugin = "[0-9.]*"|androidGradlePlugin = "8.2.2"|g' "$TOML"
             echo "Patched AGP in catalog: $TOML"
           fi
 
@@ -254,10 +243,11 @@ jobs:
         if: env.PROJECT_TYPE == 'native'
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '7.6.4'
+          gradle-version: '8.11'
 
       # ── Inject missing accessibility_config.xml ────────────────────────────
       - name: Inject accessibility_config.xml if missing
+        shell: bash
         run: |
           MANIFEST=$(find "${BUILD_DIR}/project" -name "AndroidManifest.xml" | head -1)
           if [ -z "$MANIFEST" ]; then
@@ -310,6 +300,7 @@ jobs:
           else
             echo "accessibility_desc already defined"
           fi
+          exit 0
 
       # ── Inject missing mipmap/drawable placeholders ────────────────────────
       - name: Inject missing mipmap/drawable placeholders
@@ -325,7 +316,6 @@ jobs:
           RES_DIR="${MAIN_DIR}/res"
           echo "RES_DIR=$RES_DIR"
 
-          # Find a PNG source icon to clone (ic_launcher PNG preferred)
           SRC_PNG=""
           for CANDIDATE in $(find "$RES_DIR" -path "*/mipmap-*" -name "ic_launcher.png" 2>/dev/null); do
             SRC_PNG="$CANDIDATE"
@@ -344,17 +334,15 @@ jobs:
             echo "Placeholder source: $SRC_PNG"
           else
             echo "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" | base64 -d > "$TMP_PNG"
-            echo "Placeholder source: 1x1 transparent PNG (no existing png found)"
+            echo "Placeholder source: 1x1 transparent PNG"
           fi
 
-          # Collect existing mipmap-* dirs, or create mipmap-hdpi if none
           MIPMAP_DIRS=$(find "$RES_DIR" -type d -name "mipmap-*" 2>/dev/null)
           if [ -z "$MIPMAP_DIRS" ]; then
             mkdir -p "$RES_DIR/mipmap-hdpi"
             MIPMAP_DIRS="$RES_DIR/mipmap-hdpi"
           fi
 
-          # Handle @mipmap/NAME references
           grep -oE '@mipmap/[a-zA-Z0-9_]+' "$MANIFEST" 2>/dev/null | sort -u | while read REF; do
             NAME="${REF#@mipmap/}"
             EXISTING=$(find "$RES_DIR" -path "*/mipmap-*" -name "${NAME}.*" 2>/dev/null | head -1)
@@ -369,7 +357,6 @@ jobs:
             done
           done
 
-          # Handle @drawable/NAME references
           DRAWABLE_DIRS=$(find "$RES_DIR" -type d -name "drawable*" 2>/dev/null | head -1)
           if [ -z "$DRAWABLE_DIRS" ]; then
             mkdir -p "$RES_DIR/drawable"
@@ -386,6 +373,8 @@ jobs:
             cp "$TMP_PNG" "${DRAWABLE_DIRS}/${NAME}.png"
             echo "🖼  Created: ${DRAWABLE_DIRS}/${NAME}.png"
           done
+
+          exit 0
 
       # ── Node.js setup & build ──────────────────────────────────────────────
       - name: Setup Node.js
