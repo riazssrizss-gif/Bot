@@ -49,6 +49,11 @@ jobs:
         shell: bash
     env:
       BUILD_DIR: ${{ github.workspace }}/build_${{ github.run_id }}
+      # Kalau ada dependency git yang minta username/password/SSH passphrase,
+      # git biasanya DIEM NUNGGU input selamanya di CI (nggak ada TTY). Ini
+      # bikin git langsung GAGAL instead of hang kalau butuh kredensial.
+      GIT_TERMINAL_PROMPT: "0"
+      GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 
     steps:
       - name: Setup Java
@@ -166,8 +171,22 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Cache Gradle (for Flutter's internal build)
+        if: env.PROJECT_TYPE == 'flutter'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-flutter-gradle-${{ hashFiles('**/android/**/*.gradle*', '**/pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-flutter-gradle-
+
       - name: Prepare Flutter project
         if: env.PROJECT_TYPE == 'flutter'
+        # Dibatasi: kalau pub get/upgrade nyangkut (network lemot/putus),
+        # step ini gagal cepat & jelas, bukan nge-hang sampai limit job (60 menit).
+        timeout-minutes: 10
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           # Project tanpa folder android: generate dulu
@@ -181,7 +200,7 @@ jobs:
             sed -i 's/flutter_lints:.*$/flutter_lints: ^4.0.0/' pubspec.yaml
           fi
 
-          flutter pub get || flutter pub upgrade --major-versions
+          timeout 300 flutter pub get || timeout 300 flutter pub upgrade --major-versions
 
       - name: Install JS dependencies (React Native)
         if: env.RN_ROOT != ''
@@ -521,6 +540,10 @@ jobs:
       # ── Build ──────────────────────────────────────────────────────────────
       - name: Build Flutter APK
         if: env.PROJECT_TYPE == 'flutter'
+        # Kalau Gradle/dependency download-nya nyangkut, step ini gagal
+        # di 30 menit (bukan ketahan sampai limit job 60 menit), biar
+        # kelihatan jelas itu "hang", bukan compile lama beneran.
+        timeout-minutes: 30
         working-directory: ${{ env.PROJECT_DIR }}
         env:
           BUILD_TYPE: ${{ inputs.build_type }}
@@ -528,9 +551,9 @@ jobs:
         run: |
           build() {
             if [ "$1" = "release" ]; then
-              flutter build apk --release --no-tree-shake-icons 2>&1 | tee -a "$BUILD_DIR/build.log"
+              stdbuf -oL -eL flutter build apk --release --no-tree-shake-icons 2>&1 | tee -a "$BUILD_DIR/build.log"
             else
-              flutter build apk --debug 2>&1 | tee -a "$BUILD_DIR/build.log"
+              stdbuf -oL -eL flutter build apk --debug 2>&1 | tee -a "$BUILD_DIR/build.log"
             fi
           }
 
@@ -758,3 +781,4 @@ jobs:
           path: ${{ env.BUILD_DIR }}/build.log
           if-no-files-found: ignore
           retention-days: 3
+ 
